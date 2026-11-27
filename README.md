@@ -5,7 +5,7 @@ SeatDesk is a secure intercity bus seat-booking desk with SQLAlchemy inventory, 
 
 # PART A
 
-## TASK 5 :-
+## TASK 5
 
 > **R3** - It is supposed to interpret trips with zero bookings which is the reason why we use left join in it. For counting all the bookings we use count and used join to receive a joint output. Group by is used for grouping for aggregate as well as non aggregate values. Having is used to check only the rows where b.id in the join is equals to zero.
 
