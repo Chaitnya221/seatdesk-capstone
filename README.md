@@ -3,7 +3,7 @@ SeatDesk is a secure intercity bus seat-booking desk with SQLAlchemy inventory, 
 
 ---
 
-# PART A
+# PART A:
 
 ## TASK 5
 
