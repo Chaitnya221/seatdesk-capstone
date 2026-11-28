@@ -2,8 +2,7 @@ from fastapi import FastAPI
 import bcrypt
 from fastapi import Depends
 from sqlalchemy.orm import Session
-
-from db import Base, engine, get_db
+from db import Base, engine, get_db,SessionLocal
 from models import bookings, ledger, routes, trips, users
 import seed_data
 
@@ -86,8 +85,10 @@ def load(db: Session = Depends(get_db)):
         "bookings": len(data["bookings"]),
         "ledger": len(data["ledger"]),
     }
+    print (counts)
     return counts
 
-
-
+if __name__ == "__main__":
+    with SessionLocal() as db:
+        load(db)
 
