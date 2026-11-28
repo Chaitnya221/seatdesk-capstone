@@ -1,4 +1,3 @@
-from fastapi import FastAPI
 import bcrypt
 from fastapi import Depends
 from sqlalchemy.orm import Session
@@ -6,8 +5,6 @@ from db import Base, engine, get_db,SessionLocal
 from models import bookings, ledger, routes, trips, users
 import seed_data
 
-app = FastAPI()
-@app.post("/try")
 def load(db: Session = Depends(get_db)):
     Base.metadata.drop_all(bind=engine)
     Base.metadata.create_all(bind=engine)
