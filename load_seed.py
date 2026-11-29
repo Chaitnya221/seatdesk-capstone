@@ -1,11 +1,10 @@
 import bcrypt
-from fastapi import Depends
 from sqlalchemy.orm import Session
-from db import Base, engine, get_db,SessionLocal
+from db import Base, engine,SessionLocal
 from models import bookings, ledger, routes, trips, users
 import seed_data
 
-def load(db: Session = Depends(get_db)):
+def load(db: Session):
     Base.metadata.drop_all(bind=engine)
     Base.metadata.create_all(bind=engine)
 
@@ -84,7 +83,9 @@ def load(db: Session = Depends(get_db)):
     }
     print (counts)
 
-if __name__ == "__main__":
-    with SessionLocal() as db:
-        load(db)
+try:
+    load(SessionLocal())
+
+finally:
+    SessionLocal().close()
 
