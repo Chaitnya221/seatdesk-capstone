@@ -83,9 +83,10 @@ def load(db: Session):
     }
     print (counts)
 
+db = SessionLocal()
 try:
-    load(SessionLocal())
+    load(db)
 
 finally:
-    SessionLocal().close()
+    db.close()
 
