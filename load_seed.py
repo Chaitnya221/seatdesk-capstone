@@ -83,7 +83,6 @@ def load(db: Session = Depends(get_db)):
         "ledger": len(data["ledger"]),
     }
     print (counts)
-    return counts
 
 if __name__ == "__main__":
     with SessionLocal() as db:
