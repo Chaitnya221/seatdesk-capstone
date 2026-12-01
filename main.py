@@ -9,11 +9,17 @@ load_dotenv()  # Load .env before local imports
 
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
+from pydantic import ValidationError
 from sqlalchemy.orm import Session
+from advisories import ADVISORIES
+from algo import merge_sorted,cosine_similarity
+from mock_llm import mock_embed
 
 from db import get_db
+from mock_llm import mock_parse_trip_request
 from models import bookings, ledger, routes, trips, users
 from schemas import (
+    AISearchRequest,
     BookingCreate,
     BookingOut,
     BookingPage,
@@ -21,6 +27,7 @@ from schemas import (
     OperatorSummary,
     TripItem,
     TripPage,
+    TripQuery,
 )
 from security import require_role, router as auth_router
 from seed_data import DESK_NOW
@@ -49,7 +56,7 @@ async def add_process_time_header(request: Request, call_next):
     duration_ms = (time.perf_counter() - start) * 1000
     response.headers["X-Process-Time"] = f"{duration_ms:.2f}ms"
     logger.info(
-        "%s %s -> %s (%.2fms)",
+        "%s %s : %s (%.2fms)",
         request.method,
         request.url.path,
         response.status_code,
@@ -100,11 +107,13 @@ def write_notification(booking_id, passenger_id, trip_id, seats):
 
 # --- Health & Trips ---
 
+# Checks whether the API is running.
 @app.get("/health")
 def health():
     return {"status": "ok"}
 
 
+# Lists upcoming trips with optional filters and pagination.
 @app.get("/trips", response_model=TripPage)
 def list_trips(
     origin: str | None = None,
@@ -143,6 +152,7 @@ def list_trips(
     return {"items": matched[start:end], "total": total, "page": page, "limit": limit}
 
 
+# Gets the details of one trip.
 @app.get("/trips/{trip_id}", response_model=TripItem)
 def get_trip(trip_id: int, db: Session = Depends(get_db)):
     trip = db.query(trips).filter(trips.id == trip_id).first()
@@ -155,6 +165,7 @@ def get_trip(trip_id: int, db: Session = Depends(get_db)):
 
 # --- Bookings ---
 
+# Creates a held booking for the signed-in passenger.
 @app.post("/bookings", response_model=BookingOut, status_code=201)
 def create_booking(
     body: BookingCreate,
@@ -196,6 +207,7 @@ def create_booking(
     return new_booking
 
 
+# Lists bookings visible to the signed-in user, with optional filtering and pagination.
 @app.get("/bookings", response_model=BookingPage)
 def list_bookings(
     status: str | None = None,
@@ -217,6 +229,7 @@ def list_bookings(
     return {"items": all_items[start:end], "total": total, "page": page, "limit": limit}
 
 
+# Confirms a held booking and records its payment.
 @app.post("/bookings/{booking_id}/pay", response_model=BookingOut)
 def pay_booking(
     booking_id: int,
@@ -238,6 +251,7 @@ def pay_booking(
     return booking
 
 
+# Advances a booking from confirmed to boarded or from boarded to completed.
 @app.patch("/bookings/{booking_id}/status", response_model=BookingOut)
 def update_booking_status(
     booking_id: int,
@@ -261,6 +275,7 @@ def update_booking_status(
     return booking
 
 
+# Cancels an eligible booking and calculates any refund.
 @app.post("/bookings/{booking_id}/cancel")
 def cancel_booking(
     booking_id: int,
@@ -306,6 +321,7 @@ def cancel_booking(
 
 # --- Operator Desk ---
 
+# Returns operator revenue, booking counts, and the busiest route.
 @app.get("/operator/summary", response_model=OperatorSummary)
 def operator_summary(
     current_user: users = Depends(require_role("operator")),
@@ -349,6 +365,7 @@ def operator_summary(
     }
 
 
+# Cancels held bookings that are more than 15 minutes old.
 @app.post("/operator/release-stale-holds")
 def release_stale_holds(
     current_user: users = Depends(require_role("operator")),
@@ -372,3 +389,90 @@ def release_stale_holds(
 
     db.commit()
     return {"released": len(released_ids), "booking_ids": released_ids}
+
+
+# --- Assistant ---
+
+# Parses a natural-language trip request and returns up to 5 matching upcoming trips.
+@app.post("/ai/search")
+def ai_trip_search(payload: AISearchRequest, db: Session = Depends(get_db)):
+    raw = mock_parse_trip_request(payload.query)
+    try:
+        if not raw or not raw.strip():
+            raise ValueError("Empty reply")
+        parsed = TripQuery.model_validate_json(raw)
+    except (ValueError, ValidationError):
+        raise HTTPException(status_code=502, detail="Invalid or empty model reply")
+
+    all_trips = (
+        db.query(trips)
+        .filter(trips.departure_at >= DESK_NOW)
+        .order_by(trips.id.asc())
+        .all()
+    )
+
+    matched = []
+    for trip in all_trips:
+        route = db.query(routes).filter(routes.id == trip.route_id).first()
+
+        if parsed.origin and route.origin.lower() != parsed.origin.strip().lower():
+            continue
+        if parsed.destination and route.destination.lower() != parsed.destination.strip().lower():
+            continue
+        if parsed.bus_type and trip.bus_type.lower() != parsed.bus_type.strip().lower():
+            continue
+        if parsed.max_fare_inr is not None and trip.fare_inr > parsed.max_fare_inr:
+            continue
+
+        matched.append(make_trip_dict(db, trip, route))
+
+    return {
+        "parsed": parsed.model_dump(),
+        "total": len(matched),
+        "trips": matched[:5],
+    }
+
+@app.get("/advisories/search")
+def search_advisories(
+    q: str = Query(..., min_length=3),
+    top_k: int = Query(3, ge=1, le=8),
+):
+    query_vec = mock_embed(q)
+
+    scored = [
+        {
+            **adv,
+            "score": round(cosine_similarity(query_vec, mock_embed(f"{adv['title']} {adv['text']}")), 4),
+        }
+        for adv in ADVISORIES
+    ]
+
+    scored.sort(key=lambda item: (-item["score"], item["id"]))
+    return scored[:top_k]
+
+
+@app.get("/routes/{route_id}/timetable")
+def get_combined_timetable(
+    route_id: int,
+    operator_a: str,
+    operator_b: str,
+    db: Session = Depends(get_db),
+):
+    if not db.query(routes).filter(routes.id == route_id).first():
+        raise HTTPException(status_code=404, detail="Route not found")
+
+    upcoming = (
+        db.query(trips)
+        .filter(trips.route_id == route_id, trips.departure_at >= DESK_NOW)
+        .order_by(trips.departure_at.asc())
+        .all()
+    )
+
+    list_a = [t for t in upcoming if t.operator == operator_a]
+    list_b = [t for t in upcoming if t.operator == operator_b]
+    merged = merge_sorted(list_a, list_b, key=lambda t: t.departure_at)
+
+    return [
+        {"trip_id": t.id, "operator": t.operator, "departure_at": t.departure_at}
+        for t in merged
+    ]

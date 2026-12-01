@@ -78,3 +78,15 @@ class OperatorSummary(BaseModel):
     bookings_by_status: dict[str, int]
     busiest_route: str | None
     busiest_route_seats: int
+
+
+class AISearchRequest(BaseModel):
+    query: str
+
+class TripQuery(BaseModel):
+    origin: str | None = None
+    destination: str | None = None
+    max_fare_inr: int | None = None
+    bus_type: str | None = None    
+
+    
