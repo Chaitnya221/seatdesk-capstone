@@ -14,6 +14,7 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   function renderTrips(trips) {
+    trips = Array.isArray(trips) ? trips : (trips && trips.items) || [];
     tripListEl.innerHTML = "";
 
     if (!trips || trips.length === 0) {
